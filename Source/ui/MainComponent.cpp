@@ -38,7 +38,7 @@ void PlanRow::paint (juce::Graphics& g)
     g.drawFittedText (item.detail, inner.toNearestInt(), juce::Justification::topLeft, 2, 1.0f);
 }
 
-HomePage::HomePage (Progress& p, const std::vector<Lesson>& l, const std::vector<Lesson>& b) : progress (p), lessons (l), bluesLessons (b), licks (loadLicks())
+HomePage::HomePage (Progress& p, const std::vector<Lesson>& l, const std::vector<Lesson>& b) : progress (p), lessons (l), bluesLessons (b), licks (loadLicks()), readingLibrary (reading::loadLibrary())
 {
     addAndMakeVisible (continueButton);
     addAndMakeVisible (practiceButton);
@@ -63,7 +63,7 @@ void HomePage::refresh()
             if (! progress.passed (lessons[(size_t) i].exerciseKey (x))) { nextLesson = i; foundOpen = true; break; }
     continueButton.setButtonText ("Continue: " + lessons[(size_t) nextLesson].title);
 
-    const PlanContext ctx { lessons, bluesLessons, licks };
+    const PlanContext ctx { lessons, bluesLessons, licks, &readingLibrary };
     plan = todaysPlan (ctx, progress, juce::jmax (30, length.getSelectedId()));
     rows.clear();
     for (auto& item : plan)
@@ -351,11 +351,11 @@ MainComponent::MainComponent (AudioEngine& e, Progress& p)
     : engine (e), progress (p), allLessons (loadLessons()),
       lessons ([this] { std::vector<Lesson> v; for (auto& l : allLessons) if (l.track != "blues") v.push_back (l); return v; }()),
       bluesLessons ([this] { std::vector<Lesson> v; for (auto& l : allLessons) if (l.track == "blues") v.push_back (l); return v; }()),
-      homePage (p, lessons, bluesLessons), theoryPage (e, p, lessons), improvPage (e, p, bluesLessons), practicePage (e, p),
+      homePage (p, lessons, bluesLessons), theoryPage (e, p, lessons), improvPage (e, p, bluesLessons), practicePage (e, p), readingPage (e, p),
       statsPage (p, lessons, bluesLessons), audioPage (e), licks (loadLicks())
 {
     setLookAndFeel (&look);
-    const char* names[] = { "Home", "Music Theory", "Improvisation", "Practice", "Progress", "Audio" };
+    const char* names[] = { "Home", "Music Theory", "Improvisation", "Practice", "Reading", "Progress", "Audio" };
     for (int i = 0; i < numPages; ++i)
     {
         auto* b = tabs.add (new juce::TextButton (names[i]));
@@ -376,6 +376,7 @@ MainComponent::MainComponent (AudioEngine& e, Progress& p)
     audioPage.onMonitorChanged = [this] { saveMonitor(); repaint (livePill()); };
     theoryPage.onProgressChanged = [this] { homePage.refresh(); };
     improvPage.onProgressChanged = [this] { homePage.refresh(); };
+    readingPage.onProgressChanged = [this] { homePage.refresh(); };
 
     setSize (1280, 820);
     showPage (home);
@@ -399,6 +400,7 @@ juce::Component* MainComponent::pageComponent (int p)
         case theory:   return &theoryPage;
         case improv:   return &improvPage;
         case practice: return &practicePage;
+        case reading:  return &readingPage;
         case stats:    return &statsPage;
         default:       return &audioPage;
     }
@@ -411,6 +413,7 @@ LiveInput* MainComponent::pageInput (int p)
         case theory:   return &theoryPage;
         case improv:   return &improvPage;
         case practice: return &practicePage;
+        case reading:  return &readingPage;
         case audio:    return &audioPage;
         default:       return nullptr;
     }
@@ -472,6 +475,10 @@ void MainComponent::openPlanItem (const PlanItem& item)
             practicePage.showTab (PracticePage::scalesTab);
             practicePage.getScales().select (item.rootPc, item.scaleId, 0, 1);
             break;
+        case PlanItem::Kind::reading:
+            showPage (reading);
+            readingPage.selectLevelById (item.lessonId);
+            break;
         case PlanItem::Kind::improv:
             showPage (improv);
             improvPage.showTab (ImprovPage::licksTab);
@@ -509,6 +516,14 @@ void MainComponent::timerCallback()
         lastActivity = now;
         if (input != nullptr)
             input->notePlayed (e);
+    }
+
+    ChordEvent chord;
+    while (engine.popChord (chord))
+    {
+        lastActivity = now;
+        if (input != nullptr)
+            input->chordPlayed (chord);
     }
 
     double onset = 0.0;

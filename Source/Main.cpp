@@ -18,6 +18,34 @@ public:
         // GuitarCoach --selftest: listen to the input for 5 seconds, log what was heard, quit
         if (args.contains ("--selftest"))
             selfTest = std::make_unique<SelfTest> (*this);
+        else
+            makeShortcuts();
+    }
+
+    // A Start menu entry (so Windows search finds the app) pointing at this exe, kept up to date if the exe moves;
+    // and a desktop shortcut, once (if it is deleted, it stays deleted).
+    void makeShortcuts()
+    {
+       #if JUCE_WINDOWS
+        const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+        const auto startMenu = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                                   .getChildFile ("Microsoft").getChildFile ("Windows").getChildFile ("Start Menu").getChildFile ("Programs")
+                                   .getChildFile ("GuitarCoach.lnk");
+        const juce::String description ("GuitarCoach: guitar practice, theory and reading");
+        if (! startMenu.existsAsFile() || progress->setting ("shortcutTarget", {}).toString() != exe.getFullPathName())
+        {
+            startMenu.getParentDirectory().createDirectory();
+            exe.createShortcut (description, startMenu);
+        }
+        if (! (bool) progress->setting ("desktopShortcutMade", false))
+        {
+            const auto desktop = juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile ("GuitarCoach.lnk");
+            if (desktop.existsAsFile() || exe.createShortcut (description, desktop))
+                progress->setSetting ("desktopShortcutMade", true);
+        }
+        if (progress->setting ("shortcutTarget", {}).toString() != exe.getFullPathName())
+            progress->setSetting ("shortcutTarget", exe.getFullPathName());
+       #endif
     }
 
     // %APPDATA%\GuitarCoach\audio-log.txt: which device is open, for troubleshooting

@@ -406,6 +406,14 @@ struct PathTester
                     EXPECT (main->improvPage.licksPanel.licks[(size_t) main->improvPage.licksPanel.current].id == item.lickId, "%s: wrong lick selected", where.toRawUTF8());
                     playLick (main->improvPage.licksPanel, 0, where);
                     break;
+                case PlanItem::Kind::reading:
+                {
+                    auto& rp = main->readingPage;
+                    EXPECT (main->current == MainComponent::reading, "%s: Reading not open", where.toRawUTF8());
+                    EXPECT (rp.level().id == item.lessonId, "%s: level %s open, plan says %s", where.toRawUTF8(), rp.level().id.toRawUTF8(), item.lessonId.toRawUTF8());
+                    playReading (rp, false, 0, where);
+                    break;
+                }
                 default:
                 {
                     auto& page = main->current == MainComponent::improv ? main->improvPage.lessons : main->theoryPage;
@@ -668,6 +676,164 @@ struct PathTester
         engine->getBacking().stop();
     }
 
+
+    // ------------------------------------------------ Reading
+
+    double fakeClock = 1000.0;
+
+    // plays the chosen piece right through: every note (or strum) at its time, except `wrongEvery`-th notes played wrong first
+    void playReading (ReadingPage& rp, bool wait, int wrongEvery, const juce::String& where)
+    {
+        rp.clock = [this] { return fakeClock; };
+        rp.setWaitMode (wait);
+        EXPECT (rp.startButton.isShowing() && rp.startButton.isEnabled(), "%s: Start not available", where.toRawUTF8());
+        click (rp.startButton, where + " Start");
+        EXPECT (rp.state == ReadingPage::State::playing, "%s: did not start", where.toRawUTF8());
+        checkLayout (rp, where + " playing");
+        const auto piece = rp.piece;
+        int n = 0;
+        for (size_t i = 0; i < piece.events.size(); ++i)
+        {
+            const auto& e = piece.events[i];
+            if (e.rest()) continue;
+            ++n;
+            const double t = wait ? fakeClock + n : rp.judge.timeOfBeat (e.beat) + 0.015;
+            if (! wait) { fakeClock = t - 0.05; rp.tick(); }
+            auto send = [&] (int midiOffset)
+            {
+                if (e.together())
+                {
+                    ChordEvent c;
+                    c.time = t;
+                    const auto pcs = e.pcs();
+                    for (int pc : pcs) c.profile[(size_t) ((pc + midiOffset) % 12)] = 1.0f / (float) pcs.size();
+                    NoteEvent ne; ne.picked = true; ne.attackTime = t; ne.midi = e.notes[0].midi() + midiOffset;
+                    rp.notePlayed (ne);   // the strum is also heard as a note: it must not count against you
+                    rp.chordPlayed (c);
+                }
+                else
+                {
+                    NoteEvent ne;
+                    ne.picked = true;
+                    ne.attackTime = t;
+                    ne.time = t + 0.05;
+                    ne.midi = e.notes[0].midi() + midiOffset;
+                    rp.notePlayed (ne);
+                }
+            };
+            if (wrongEvery > 0 && n % wrongEvery == 0) send (1);
+            send (0);
+            if (wait) { fakeClock = t; rp.tick(); }
+        }
+        // let the music run out
+        for (int k = 0; k < 40 && rp.state == ReadingPage::State::playing; ++k)
+        {
+            fakeClock += 0.5;
+            rp.tick();
+        }
+        EXPECT (rp.state == ReadingPage::State::idle, "%s: run did not finish", where.toRawUTF8());
+        EXPECT (rp.resultStars >= 0 && rp.result.isNotEmpty(), "%s: no result shown", where.toRawUTF8());
+        if (wrongEvery == 0)
+        {
+            EXPECT (rp.judge.accuracy() == 1.0, "%s: perfect play scored %.2f (%d wrong, %d extra, %d missed)", where.toRawUTF8(),
+                    rp.judge.accuracy(), rp.judge.wrongNotes, rp.judge.extras, rp.judge.misses);
+            EXPECT (rp.resultStars == 3, "%s: perfect play got %d stars", where.toRawUTF8(), rp.resultStars);
+            if (! wait)
+                EXPECT (progress->bestTempo (rp.pieceKey) > 0.0, "%s: pass not saved (%s)", where.toRawUTF8(), rp.pieceKey.toRawUTF8());
+        }
+        EXPECT (progress->lastDate (rp.pieceKey + (wait ? "/wait" : "")) == progress->today(), "%s: run not saved", where.toRawUTF8());
+        checkLayout (rp, where + " result");
+        EXPECT (rp.staff.getPosition() <= rp.piece.pickup, "%s: staff not rewound for review", where.toRawUTF8());
+    }
+
+    void readingAll()
+    {
+        click (*main->tabs[MainComponent::reading], "Reading tab");
+        auto& rp = main->readingPage;
+        checkLayout (*main, "reading page");
+        EXPECT (rp.levelButtons.size() == (int) rp.library.levels.size() && rp.levelButtons.size() >= 30, "%d level buttons", rp.levelButtons.size());
+        int runs = 0;
+        for (int li = 0; li < rp.levelButtons.size(); ++li)
+        {
+            const auto& lvl = rp.library.levels[(size_t) li];
+            const juce::String lw = "reading level " + juce::String (li + 1);
+            click (*rp.levelButtons[li], lw);
+            EXPECT (rp.levelIndex == li, "%s: button did not select it", lw.toRawUTF8());
+            checkLayout (*main, lw);
+            EXPECT (rp.pieceBox.getNumItems() >= 1 + lvl.songs.size(), "%s: %d pieces listed", lw.toRawUTF8(), rp.pieceBox.getNumItems());
+            // the tempo starts where the level starts
+            const double expectBpm = reading::suggestedBpm (lvl, progress->bestTempo (lvl.key()));
+            EXPECT (std::abs (rp.tempo.getValue() - expectBpm) < 0.5, "level %d: tempo %.0f, expected %.0f", li + 1, rp.tempo.getValue(), expectBpm);
+            // sight-reading: wait mode, play along perfectly, with mistakes; then every song of the level
+            playReading (rp, true, 0, lw + " wait");
+            playReading (rp, false, 0, lw + " play");
+            EXPECT (std::abs (rp.tempo.getValue() - reading::suggestedBpm (lvl, progress->bestTempo (lvl.key()))) < 0.5, "%s: next tempo not suggested", lw.toRawUTF8());
+            playReading (rp, false, 4, lw + " with wrong notes");
+            runs += 3;
+            for (int k = 0; k < rp.pieceBox.getNumItems(); ++k)
+            {
+                const int id = rp.pieceBox.getItemId (k);
+                if (id < 100 || id >= 100 + lvl.songs.size()) continue;
+                choose (rp.pieceBox, k);
+                const auto pw = lw + " " + rp.pieceBox.getText();
+                EXPECT (rp.piece.id == lvl.songs[id - 100], "%s: chose %s", pw.toRawUTF8(), rp.piece.id.toRawUTF8());
+                playReading (rp, false, 0, pw);
+                ++runs;
+                // listen: plays through and stops by itself
+                click (rp.listenButton, pw + " Listen");
+                EXPECT (rp.state == ReadingPage::State::listening, "%s: Listen did not start", pw.toRawUTF8());
+                for (int t = 0; t < 400 && rp.state == ReadingPage::State::listening; ++t) { fakeClock += 0.25; rp.tick(); }
+                EXPECT (rp.state == ReadingPage::State::idle, "%s: Listen did not stop at the end", pw.toRawUTF8());
+            }
+            // the list shows the level as passed, and the next one as the one to do
+            EXPECT (rp.levelButtons[li]->getButtonText().contains ("/") || rp.levelButtons[li]->getButtonText().contains (juce::String::fromUTF8 ("\xe2\x9c\x93")),
+                    "%s: status not shown: %s", lw.toRawUTF8(), rp.levelButtons[li]->getButtonText().toRawUTF8());
+        }
+        std::printf ("  reading: %d runs\n", runs);
+
+        // the timing check: notes 60 ms after each click give a 60 ms delay
+        click (rp.calibrateButton, "Check timing");
+        EXPECT (rp.state == ReadingPage::State::calibrating, "timing check did not start");
+        for (int b = 0; b < 8; ++b)
+        {
+            NoteEvent ne;
+            ne.picked = true;
+            ne.midi = 55;
+            ne.level = 0.05f;
+            ne.attackTime = rp.judge.timeOfBeat (b) + 0.06;
+            fakeClock = ne.attackTime;
+            rp.tick();
+            rp.notePlayed (ne);
+        }
+        for (int k = 0; k < 20 && rp.state != ReadingPage::State::idle; ++k) { fakeClock += 0.5; rp.tick(); }
+        EXPECT (rp.state == ReadingPage::State::idle, "timing check did not end");
+        EXPECT (std::abs ((double) progress->setting ("readLatency", 0.0) - 0.06) < 0.005, "measured delay %.3f", (double) progress->setting ("readLatency", 0.0));
+        EXPECT (engine->getMinNoteLevel() > 0.0f && engine->getMinNoteLevel() < 0.05f, "note floor %.4f", engine->getMinNoteLevel());
+        EXPECT (rp.result.startsWith ("Done"), "timing check result: %s", rp.result.toRawUTF8());
+        engine->setMinNoteLevel (0.0f);
+        progress->setSetting ("noteFloor", 0.0);
+
+        // a run is stopped when you leave the page, and when you pick another level
+        click (rp.startButton, "start");
+        click (*main->tabs[MainComponent::theory], "leave Reading while playing");
+        EXPECT (rp.state == ReadingPage::State::idle, "run still going after leaving the page");
+        click (*main->tabs[MainComponent::reading], "back to Reading");
+        click (rp.startButton, "start");
+        click (*rp.levelButtons[3], "another level while playing");
+        EXPECT (rp.state == ReadingPage::State::idle && rp.levelIndex == 3, "run still going after changing level");
+        click (rp.startButton, "start");
+        click (rp.startButton, "stop");
+        EXPECT (rp.state == ReadingPage::State::idle && rp.startButton.getButtonText() == "Start", "Stop did not stop");
+        // hints on and off, and the neck
+        click (rp.fretsToggle, "frets on");
+        EXPECT (rp.board.isVisible(), "neck not shown with Frets on");
+        checkLayout (*main, "reading with the neck");
+        click (rp.fretsToggle, "frets off");
+        click (rp.namesToggle, "names on");
+        click (rp.namesToggle, "names off");
+        rp.clock = nullptr;
+    }
+
     void audioAndStats()
     {
         click (*main->tabs[MainComponent::audio], "Audio tab");
@@ -791,6 +957,7 @@ struct PathTester
         std::printf ("practice\n");     practice();
         std::printf ("improv\n");       improv();
         std::printf ("audio, stats\n"); audioAndStats();
+        std::printf ("reading\n");      readingAll();
         std::printf ("odd orders\n");   oddOrders();
         std::printf ("sizes\n");        sizes();
 

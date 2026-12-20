@@ -274,3 +274,10 @@ void AudioEngine::playSequence (const std::vector<int>& midis, double gap, doubl
 }
 
 void AudioEngine::stopNotes() { stopRequested.store (true); }
+
+double AudioEngine::clockSeconds() const
+{
+    if (prepared.load())
+        return analyzer.inputSeconds();
+    return juce::Time::getMillisecondCounterHiRes() / 1000.0;
+}

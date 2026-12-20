@@ -16,7 +16,7 @@ FetchContent_Declare(JUCE
 FetchContent_MakeAvailable(JUCE)
 
 # Lesson text and exercise settings, embedded in the program.
-juce_add_binary_data(GuitarCoachContent SOURCES Content/lessons.json Content/licks.json)
+juce_add_binary_data(GuitarCoachContent SOURCES Content/lessons.json Content/licks.json Content/reading.json)
 
 # Everything that is not UI: music theory, pitch detection, synth voices, lessons and progress.
 set(CORE_SOURCES
@@ -24,6 +24,8 @@ set(CORE_SOURCES
     Source/core/Fingerings.cpp
     Source/core/BackingTrack.cpp
     Source/core/Licks.cpp
+    Source/core/Chroma.cpp
+    Source/core/Reading.cpp
     Source/core/Rhythm.cpp
     Source/core/Planner.cpp
     Source/core/InputAnalyzer.cpp
@@ -38,6 +40,7 @@ set(UI_SOURCES
     Source/ui/TheoryPage.cpp
     Source/ui/PracticePage.cpp
     Source/ui/ImprovPage.cpp
+    Source/ui/ReadingPage.cpp
     Source/ui/StatsPage.cpp
     Source/ui/MainComponent.cpp)
 

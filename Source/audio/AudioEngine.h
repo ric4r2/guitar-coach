@@ -27,6 +27,14 @@ public:
     bool popNote (NoteEvent& e);                // notes played since the last call
     bool popOnset (double& seconds) { return analyzer.popOnset (seconds); }   // attacks, for rhythm tapping
     float takeInputPeak() { return analyzer.takeInputPeak(); }
+    bool popChord (ChordEvent& e) { return analyzer.popChord (e); }   // strums, when chord detection is on
+    void setChordDetection (bool on) { analyzer.chordsEnabled.store (on); }
+    void setMinNoteLevel (float rms) { analyzer.minNoteLevel.store (rms); }
+    float getMinNoteLevel() const { return analyzer.minNoteLevel.load(); }
+    // the input clock, in seconds: what note and chord times are measured in. Falls back to the wall clock
+    // when no device is running, so timing code works the same either way.
+    double clockSeconds() const;
+    bool isRunning() const { return prepared.load(); }
     void setNoteGate (float g) { analyzer.noteGate.store (g); }
     float getNoteGate() const { return analyzer.noteGate.load(); }
     void setInputChannel (int channel);         // -1 = all active inputs mixed, otherwise 0-based active input

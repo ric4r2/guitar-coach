@@ -29,6 +29,8 @@ void InputAnalyzer::prepare (double sr)
     candidateCount = quietCount = 0;
     slowLevel = recentPeak = 0.0f;
     framesSinceOnset = 1000;
+    framesSinceAttack = 1000;
+    chordCountdown = -1;
     retrigger = false;
     latestValid.store (false);
 }
@@ -92,6 +94,32 @@ bool InputAnalyzer::analyze (NoteEvent& event, bool& gotEvent)
     const bool attack = hf > 0.004f && hf > 2.0f * recentMin;
     for (size_t k = recentHf.size() - 1; k > 0; --k) recentHf[k] = recentHf[k - 1];
     recentHf[0] = hf;
+    ++framesSinceAttack;
+    if (attack && framesSinceAttack > 7)
+    {
+        framesSinceAttack = 0;
+        lastAttackTime = (double) (w - hop) / analysisRate;
+        if (chordsEnabled.load (std::memory_order_relaxed))
+        {
+            chordCountdown = (int) std::lround (0.19 * analysisRate / hop);   // let the strum ring a moment
+            chordAttackTime = lastAttackTime;
+        }
+    }
+    if (chordCountdown >= 0 && --chordCountdown < 0)
+    {
+        const int n = (int) chordFrame.size();
+        for (int i = 0; i < n; ++i)
+            chordFrame[(size_t) i] = ring[(size_t) ((w - n + i) % ringSize)];
+        ChordEvent c;
+        c.profile = chroma::compute (chordFrame.data(), n, analysisRate);
+        c.time = chordAttackTime;
+        double ce = 0.0;
+        for (auto v : chordFrame) ce += (double) v * v;
+        c.level = (float) std::sqrt (ce / n);
+        const auto scope = chordFifo.write (1);
+        if (scope.blockSize1 > 0) chords[(size_t) scope.startIndex1] = c;
+        else if (scope.blockSize2 > 0) chords[(size_t) scope.startIndex2] = c;
+    }
     if (++framesSinceReport > 7 && attack)
     {
         framesSinceReport = 0;
@@ -113,7 +141,8 @@ bool InputAnalyzer::analyze (NoteEvent& event, bool& gotEvent)
     // the level you have been playing at: follows a loud note at once, lets go over about 1.5 s
     recentPeak = std::max (frameLevel, recentPeak * 0.994f);
     const bool freshPluck = framesSinceOnset <= 25;
-    const bool loudEnough = frameLevel >= noteGate.load (std::memory_order_relaxed) * recentPeak * (freshPluck ? 0.5f : 1.0f);
+    const bool loudEnough = frameLevel >= noteGate.load (std::memory_order_relaxed) * recentPeak * (freshPluck ? 0.5f : 1.0f)
+                         && frameLevel >= minNoteLevel.load (std::memory_order_relaxed);
 
     latestLevel.store (level);
     if (good)
@@ -142,6 +171,10 @@ bool InputAnalyzer::analyze (NoteEvent& event, bool& gotEvent)
             event.cents = (m - (float) candidate) * 100.0f;
             event.hz = r.frequency;
             event.time = (double) w / analysisRate;
+            event.level = frameLevel;
+            // picked: a pick attack in the last quarter second (the pitch needs a few frames to settle)
+            event.picked = framesSinceAttack <= 25 || framesSinceOnset <= 25;
+            event.attackTime = framesSinceAttack <= 25 ? lastAttackTime : event.time - 0.05;
             gotEvent = true;
         }
     }
@@ -154,6 +187,14 @@ bool InputAnalyzer::analyze (NoteEvent& event, bool& gotEvent)
             emitted = -1;
     }
     return true;
+}
+
+bool InputAnalyzer::popChord (ChordEvent& e)
+{
+    const auto scope = chordFifo.read (1);
+    if (scope.blockSize1 > 0) { e = chords[(size_t) scope.startIndex1]; return true; }
+    if (scope.blockSize2 > 0) { e = chords[(size_t) scope.startIndex2]; return true; }
+    return false;
 }
 
 bool InputAnalyzer::popOnset (double& seconds)

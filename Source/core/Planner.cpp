@@ -22,7 +22,7 @@ juce::var PlanItem::toVar() const
 PlanItem PlanItem::fromVar (const juce::var& v)
 {
     PlanItem p;
-    p.kind = (Kind) juce::jlimit (0, 6, (int) v["kind"]);
+    p.kind = (Kind) juce::jlimit (0, 7, (int) v["kind"]);
     p.title = v["title"].toString();
     p.detail = v["detail"].toString();
     p.minutes = (int) v["minutes"];
@@ -83,13 +83,35 @@ std::vector<PlanItem> makePlan (const PlanContext& c, const Progress& p, int min
         PlanItem w;
         w.kind = PlanItem::Kind::warmup;
         w.drill = ((day % 3) + 3) % 3;
-        w.minutes = long_ ? 10 : 5;
+        w.minutes = long_ && c.reading == nullptr ? 10 : 5;
         w.title = "Warm-up: " + techDrillNames()[w.drill];
         const double best = p.bestTempo ("tech/" + juce::String (w.drill + 1) + "/2");
         w.detail = best > 0 ? "Best clean tempo " + juce::String (juce::roundToInt (best)) + " BPM in eighths. Start 10 below it; the tempo ladder takes you up."
                             : "Start slowly in eighth notes, around 60 BPM, with the tempo ladder on.";
         plan.push_back (w);
     }
+
+    // reading: the first level not passed yet, at the next tempo
+    if (c.reading != nullptr && ! c.reading->levels.empty())
+    {
+        const auto& levels = c.reading->levels;
+        size_t li = 0;
+        while (li + 1 < levels.size() && p.bestTempo (levels[li].key()) > 0.0)
+            ++li;
+        const auto& l = levels[li];
+        PlanItem rd;
+        rd.kind = PlanItem::Kind::reading;
+        rd.lessonId = l.id;
+        rd.minutes = short_ ? 5 : 10;
+        rd.title = "Reading: " + l.title;
+        const double best = p.bestTempo (l.key());
+        rd.detail = best > 0 ? "New music at " + juce::String (juce::roundToInt (reading::suggestedBpm (l, best))) + " BPM, playing along. Goal "
+                                   + juce::String (juce::roundToInt (l.targetBpm)) + " BPM."
+                             : "Level " + juce::String (l.number) + ". Wait mode first if it is new, then play along at "
+                                   + juce::String (juce::roundToInt (l.startBpm)) + " BPM.";
+        plan.push_back (rd);
+    }
+    const bool withReading = c.reading != nullptr && ! c.reading->levels.empty();
 
     // the next new exercise in Music Theory
     int lessonIndex = 0, exIndex = 0;
@@ -186,7 +208,7 @@ std::vector<PlanItem> makePlan (const PlanContext& c, const Progress& p, int min
     // blues track: the next blues lesson, and a lick to learn and use (a short session alternates them)
     int bl = 0, bx = 0;
     const bool bluesNew = nextUnpassed (c.blues, p, bl, bx);
-    const bool wantBlues = bluesNew && (! short_ || day % 2 == 0);
+    const bool wantBlues = bluesNew && (long_ || (! short_ && ! withReading) || day % 2 == 0);
     if (wantBlues)
     {
         const auto& l = c.blues[(size_t) bl];
@@ -199,7 +221,7 @@ std::vector<PlanItem> makePlan (const PlanContext& c, const Progress& p, int min
         b.detail = l.exercises[(size_t) bx].title + ".";
         plan.push_back (b);
     }
-    if (! c.licks.empty() && (! short_ || ! wantBlues))
+    if (! c.licks.empty() && (long_ || ((! short_ && ! withReading)) || ! wantBlues))
     {
         // the first lick not learned yet, or the one played least recently
         const Lick* pick = nullptr;
@@ -214,7 +236,7 @@ std::vector<PlanItem> makePlan (const PlanContext& c, const Progress& p, int min
         PlanItem m;
         m.kind = PlanItem::Kind::improv;
         m.lickId = pick->id;
-        m.minutes = long_ ? 15 : 10;
+        m.minutes = long_ && ! withReading ? 15 : 10;
         m.title = "Improvise: " + pick->name;
         m.detail = "Learn it in Licks, then play it over a backing track and change one thing each time: rhythm, last note, key.";
         plan.push_back (m);
@@ -266,6 +288,7 @@ bool isDone (const PlanItem& item, const Progress& p)
         case PlanItem::Kind::warmup: return p.day (today).techRuns > 0;
         case PlanItem::Kind::scales: return p.day (today).scaleRuns > 0;
         case PlanItem::Kind::improv: return p.lastDate ("lick/" + item.lickId) == today;
+        case PlanItem::Kind::reading: return p.lastDate ("read/" + item.lessonId) == today || p.lastDate ("read/" + item.lessonId + "/wait") == today;
         default:                     return p.lastDate (item.lessonId + "/" + juce::String (item.exercise)) == today;
     }
 }

@@ -162,6 +162,69 @@ int main (int argc, char** argv)
     save (main, folder, "06-practice-technique");
     practice.getTechnique().simulateRun (999, 6, 100.0);
     save (main, folder, "06-practice-technique-sloppy");
+    // Reading: the path, songs, chords, a performance in progress and its result
+    {
+        main.showPage (MainComponent::reading);
+        auto& rp = main.getReadingPage();
+        double fake = 100.0;
+        rp.clock = [&fake] { return fake; };
+        rp.selectLevel (0);                       save (main, folder, "09-reading-level1");
+        rp.selectLevel (12); rp.selectPieceIndex (1); save (main, folder, "09-reading-greensleeves");
+        rp.selectLevel (21);                      save (main, folder, "09-reading-open-chords");
+        rp.selectLevel (23);                      save (main, folder, "09-reading-shells");
+        rp.selectLevel (26); rp.selectPieceIndex (1); save (main, folder, "09-reading-blues-solo");
+        rp.selectLevel (29);                      save (main, folder, "09-reading-12th-position");
+        rp.selectLevel (13); rp.setHintsShown (true, true); save (main, folder, "09-reading-hints");
+        rp.setHintsShown (false, false);
+
+        // playing along: right notes, one wrong then right, one missed
+        rp.selectLevel (6);
+        rp.setWaitMode (false);
+        rp.start();
+        const auto& judge = rp.getJudge();
+        const auto piece = rp.getPiece();
+        auto playUpTo = [&] (double beat)
+        {
+            int n = 0;
+            for (auto& e : piece.events)
+            {
+                if (e.rest() || e.beat >= beat || judge.marks()[(size_t) (&e - piece.events.data())].grade != reading::Judge::Grade::pending) { continue; }
+                ++n;
+                if (n == 6) continue;   // missed
+                NoteEvent ne;
+                ne.picked = true;
+                ne.attackTime = judge.timeOfBeat (e.beat) + (n % 3 == 0 ? 0.09 : 0.01);
+                if (n == 3) { ne.midi = e.notes[0].midi() + 2; rp.notePlayed (ne); }
+                ne.midi = e.notes[0].midi();
+                rp.notePlayed (ne);
+            }
+        };
+        playUpTo (9.0);
+        fake = judge.timeOfBeat (9.2);
+        rp.tick();
+        save (main, folder, "09-reading-playing");
+        playUpTo (1000.0);
+        fake = judge.timeOfBeat (piece.totalBeats() + 1.0);
+        rp.tick();
+        rp.tick();
+        save (main, folder, "09-reading-result");
+
+        // wait mode, part way
+        rp.setWaitMode (true);
+        rp.start();
+        for (int k = 0; k < 5; ++k)
+        {
+            const int c = rp.getJudge().cursor();
+            NoteEvent ne;
+            ne.picked = true;
+            ne.midi = rp.getPiece().events[(size_t) c].notes[0].midi();
+            rp.notePlayed (ne);
+        }
+        for (int k = 0; k < 30; ++k) rp.tick();
+        save (main, folder, "09-reading-wait");
+        rp.stop();
+    }
+
     main.showPage (MainComponent::stats);     save (main, folder, "08-progress");
     main.showPage (MainComponent::home);      save (main, folder, "01-home-plan");
     main.showPage (MainComponent::audio);     save (main, folder, "07-audio");

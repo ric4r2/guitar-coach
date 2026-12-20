@@ -9,6 +9,8 @@
 #include "core/Licks.h"
 #include "core/Rhythm.h"
 #include "core/Planner.h"
+#include "core/Reading.h"
+#include "BinaryData.h"
 #include "core/MonitorTone.h"
 #include <cstdio>
 #include <set>
@@ -925,6 +927,520 @@ static void testMonitor()
     CHECK (d.process (0.3f, false) == 0.3f, "dry is untouched");
 }
 
+
+// ---------------------------------------------------------------- reading
+
+// strums a chord (lowest string first, 12 ms apart) through the guitar voice, at the analyzer's own rate
+static std::vector<float> strum (const std::vector<int>& midis, double sr, double seconds, double gap = 0.012)
+{
+    std::vector<float> out ((size_t) (seconds * sr), 0.0f);
+    for (size_t k = 0; k < midis.size(); ++k)
+    {
+        GuitarVoice v;
+        v.prepare (sr);
+        v.start (midis[k], 0.8f, (int) (seconds * sr));
+        const int offset = (int) (k * gap * sr);
+        std::vector<float> buf (out.size() - (size_t) offset, 0.0f);
+        v.render (buf.data(), (int) buf.size());
+        for (size_t i = 0; i < buf.size(); ++i) out[(size_t) offset + i] += 0.25f * buf[i];
+    }
+    return out;
+}
+
+static std::vector<int> pcsOf (const std::vector<int>& midis)
+{
+    std::vector<int> v;
+    for (int m : midis) if (std::find (v.begin(), v.end(), m % 12) == v.end()) v.push_back (m % 12);
+    return v;
+}
+
+static void testChroma()
+{
+    struct C { const char* name; std::vector<int> midis; };
+    const std::vector<C> chords {
+        { "C",  { 48, 52, 55, 60, 64 } },          // x32010
+        { "G",  { 43, 47, 50, 55, 59, 67 } },      // 320003
+        { "D",  { 50, 57, 62, 66 } },              // xx0232
+        { "Am", { 45, 52, 57, 60, 64 } },          // x02210
+        { "Em", { 40, 47, 52, 55, 59, 64 } },      // 022000
+        { "E",  { 40, 47, 52, 56, 59, 64 } },      // 022100
+        { "F",  { 53, 57, 60, 65 } },              // xx3211
+        { "C-E 3rd", { 60, 64 } },
+        { "E5 power", { 40, 47, 52 } },
+        { "Cmaj7 shell", { 48, 59, 64 } },         // x3x45x: C B E
+        { "G7 drop2", { 53, 59, 62, 67 } },        // F B D G
+        { "Dm7 drop2", { 53, 57, 60, 62 } },
+    };
+    const double sr = 24000.0;
+    int right = 0;
+    for (auto& c : chords)
+    {
+        const auto x = strum (c.midis, sr, 0.4);
+        const int at = (int) (0.19 * sr);
+        const auto prof = chroma::compute (x.data() + at, 4096, sr);
+        const auto m = chroma::match (prof, pcsOf (c.midis));
+        CHECK (m.ok, "chord %s heard as itself (in %.2f, weakest %.2f, missing %d, extra %d)", c.name, m.inChord, m.weakest, m.missingPc, m.extraPc);
+        right += m.ok ? 1 : 0;
+    }
+    // and not as a neighbouring chord
+    struct W { const char* played; std::vector<int> midis; const char* expected; std::vector<int> want; };
+    const std::vector<W> wrong {
+        { "C for Am", { 48, 52, 55, 60, 64 }, "Am", { 9, 0, 4 } },
+        { "Am for C", { 45, 52, 57, 60, 64 }, "C", { 0, 4, 7 } },
+        { "Em for G", { 40, 47, 52, 55, 59, 64 }, "G", { 7, 11, 2 } },
+        { "G for Em", { 43, 47, 50, 55, 59, 67 }, "Em", { 4, 7, 11 } },
+        { "E for Em", { 40, 47, 52, 56, 59, 64 }, "Em", { 4, 7, 11 } },
+        { "D for Dm", { 50, 57, 62, 66 }, "Dm", { 2, 5, 9 } },
+        { "single C for C-E", { 60 }, "C-E", { 0, 4 } },
+        { "C-F for C-E", { 60, 65 }, "C-E", { 0, 4 } },
+    };
+    for (auto& w : wrong)
+    {
+        const auto x = strum (w.midis, sr, 0.4);
+        const auto prof = chroma::compute (x.data() + (int) (0.19 * sr), 4096, sr);
+        const auto m = chroma::match (prof, w.want);
+        CHECK (! m.ok, "%s is not accepted (in %.2f, weakest %.2f)", w.played, m.inChord, m.weakest);
+    }
+
+    // through the analyzer: a strum gives one chord event, timed at the strum
+    {
+        InputAnalyzer a;
+        a.prepare (48000.0);
+        a.chordsEnabled.store (true);
+        std::vector<float> silence (48000 / 2, 0.0f);
+        const auto chord = strum ({ 48, 52, 55, 60, 64 }, 48000.0, 0.6);
+        std::vector<float> all (silence);
+        all.insert (all.end(), chord.begin(), chord.end());
+        all.insert (all.end(), silence.begin(), silence.end());
+        int events = 0;
+        ChordEvent last;
+        for (size_t i = 0; i + 128 <= all.size(); i += 128)
+        {
+            a.push (all.data() + i, 128);
+            NoteEvent e;
+            bool got = false;
+            while (a.analyze (e, got)) {}
+            ChordEvent c;
+            while (a.popChord (c)) { ++events; last = c; }
+        }
+        CHECK (events == 1, "one strum, %d chord events", events);
+        CHECK (std::abs (last.time - 0.5) < 0.04, "chord event at the strum: %.3f s", last.time);
+        CHECK (chroma::match (last.profile, { 0, 4, 7 }).ok, "the strum is a C chord");
+    }
+}
+
+static void testPickedNotes()
+{
+    // a picked note is marked picked, with its attack time close to the pluck
+    InputAnalyzer a;
+    a.prepare (48000.0);
+    GuitarVoice v;
+    v.prepare (48000.0);
+    std::vector<float> block (128);
+    std::vector<NoteEvent> got;
+    double t = 0.0;
+    auto run = [&] (double seconds, float gain)
+    {
+        for (int b = 0; b < (int) (seconds * 48000.0 / 128.0); ++b)
+        {
+            std::fill (block.begin(), block.end(), 0.0f);
+            v.render (block.data(), 128);
+            for (auto& x : block) x *= gain;
+            a.push (block.data(), 128);
+            NoteEvent e;
+            bool g = false;
+            while (a.analyze (e, g)) if (g) got.push_back (e);
+            t += 128.0 / 48000.0;
+        }
+    };
+    run (0.3, 0.3f);
+    const double pluckAt = t;
+    v.start (57, 0.9f, 48000);
+    run (0.6, 0.3f);
+    CHECK (got.size() == 1 && got[0].picked, "picked note reported as picked (%d events)", (int) got.size());
+    if (! got.empty())
+    {
+        CHECK (std::abs (got[0].attackTime - pluckAt) < 0.03, "attack time %.3f, pluck at %.3f", got[0].attackTime, pluckAt);
+        CHECK (got[0].time > got[0].attackTime, "the note is reported after its attack");
+        CHECK (got[0].level > 0.0f, "level reported");
+    }
+    // the floor from calibration: quieter notes do not count
+    a.minNoteLevel.store (1.0f);
+    v.start (60, 0.9f, 48000);
+    const size_t before = got.size();
+    run (0.6, 0.3f);
+    CHECK (got.size() == before, "notes under the calibrated floor are ignored");
+}
+
+static void testReadingLibrary()
+{
+    juce::StringArray errors;
+    const auto lib = reading::parseLibrary (juce::String::fromUTF8 (BinaryData::reading_json, BinaryData::reading_jsonSize), &errors);
+    CHECK (errors.isEmpty(), "reading.json parses: %s", errors.joinIntoString ("; ").toRawUTF8());
+    CHECK (lib.levels.size() >= 30, "%d levels", (int) lib.levels.size());
+    CHECK (lib.pieces.size() >= 18, "%d songs and solos", (int) lib.pieces.size());
+    juce::StringArray ids;
+    for (auto& l : lib.levels)
+    {
+        CHECK (! ids.contains (l.id), "level id %s once", l.id.toRawUTF8());
+        ids.add (l.id);
+        CHECK (l.lowMidi >= 40 && l.highMidi <= 88 && l.lowMidi < l.highMidi, "%s range %d-%d", l.id.toRawUTF8(), l.lowMidi, l.highMidi);
+        CHECK (l.startBpm < l.targetBpm, "%s tempo goal above the start", l.id.toRawUTF8());
+        CHECK (l.focus.isNotEmpty() && l.tip.isNotEmpty() && l.position.isNotEmpty(), "%s has its texts", l.id.toRawUTF8());
+        for (auto& s : l.songs)
+            CHECK (lib.piece (s) != nullptr, "%s lists song %s, which exists", l.id.toRawUTF8(), s.toRawUTF8());
+    }
+    for (auto& p : lib.pieces)
+    {
+        CHECK (lib.level (p.levelId) != nullptr && lib.level (p.levelId)->songs.contains (p.id), "%s belongs to its level", p.id.toRawUTF8());
+        CHECK (p.notesToPlay() >= 8, "%s has notes", p.id.toRawUTF8());
+        for (auto& e : p.events)
+            for (auto& n : e.notes)
+                CHECK (! theory::positionsOf (n.midi(), 22).empty(), "%s: %s playable", p.id.toRawUTF8(), n.name (true).toRawUTF8());
+        // key signatures fit the notes: diatonic notes need no accidental most of the time
+        int outside = 0, total = 0;
+        const auto tonic = theory::keyTonic (p.keyFifths, false);
+        const auto scale = theory::scaleNotes (tonic, theory::scaleType ("major"), false);
+        for (auto& e : p.events)
+            for (auto& n : e.notes)
+            {
+                bool in = false;
+                for (auto& s : scale) in = in || (s.letter == n.letter && s.acc == n.acc);
+                outside += in ? 0 : 1;
+                ++total;
+            }
+        CHECK (outside * 4 <= total, "%s: %d of %d notes outside the key signature", p.id.toRawUTF8(), outside, total);
+    }
+    // the first level is only E, F and G on the 1st string
+    {
+        juce::Random r (1);
+        const auto p = reading::generate (lib.levels[0], r);
+        bool ok = true;
+        for (auto& e : p.events) for (auto& n : e.notes) ok = ok && (n.midi() == 64 || n.midi() == 65 || n.midi() == 67);
+        CHECK (ok, "level 1 reads E, F and G only");
+    }
+}
+
+static void testReadingGenerator()
+{
+    const auto lib = reading::loadLibrary();
+    int pieces = 0;
+    for (auto& l : lib.levels)
+        for (int seed = 1; seed <= 40; ++seed)
+        {
+            juce::Random r (seed * 7919 + l.number);
+            const auto p = reading::generate (l, r);
+            ++pieces;
+            const juce::String where = l.id + " seed " + juce::String (seed);
+            CHECK (std::abs (p.totalBeats() - l.bars * l.beatsPerBar) < 1.0e-6, "%s: %.2f beats", where.toRawUTF8(), p.totalBeats());
+            double beat = 0.0;
+            bool contiguous = true, lengthsOk = true;
+            for (auto& e : p.events)
+            {
+                contiguous = contiguous && std::abs (e.beat - beat) < 1.0e-6;
+                lengthsOk = lengthsOk && e.length > 0.2;
+                beat = e.beat + e.length;
+            }
+            CHECK (contiguous && lengthsOk, "%s: events follow each other", where.toRawUTF8());
+            CHECK (p.notesToPlay() >= l.bars, "%s: %d notes", where.toRawUTF8(), p.notesToPlay());
+            // nothing crosses a bar line
+            for (auto& e : p.events)
+            {
+                const double inBar = std::fmod (e.beat, (double) l.beatsPerBar);
+                CHECK (inBar + e.length <= l.beatsPerBar + 1.0e-6, "%s: a note at %.2f crosses the bar", where.toRawUTF8(), e.beat);
+            }
+            for (auto& e : p.events)
+                for (auto& n : e.notes)
+                {
+                    CHECK (! theory::positionsOf (n.midi(), 22).empty(), "%s: %s off the neck", where.toRawUTF8(), n.name (true).toRawUTF8());
+                    if (l.chords.isEmpty() || l.chords == "dyads")
+                        CHECK (n.midi() >= l.lowMidi && n.midi() <= l.highMidi, "%s: %s outside the level's range", where.toRawUTF8(), n.name (true).toRawUTF8());
+                }
+            if (l.chords.isNotEmpty())
+            {
+                int together = 0;
+                for (auto& e : p.events) together += e.together() ? 1 : 0;
+                CHECK (together >= (l.chords == "melodyChords" ? l.bars - 1 : l.bars), "%s: %d chords", where.toRawUTF8(), together);
+                // a chord's notes can be fingered: one per string, a reachable stretch
+                for (auto& e : p.events)
+                    if (e.together() && l.chords != "dyads")
+                        CHECK (e.notes.size() <= 6, "%s: chord of %d notes", where.toRawUTF8(), (int) e.notes.size());
+            }
+            else
+            {
+                // melodies end on the key note
+                const reading::Event* lastNote = nullptr;
+                for (auto& e : p.events) if (! e.rest()) lastNote = &e;
+                const auto tonic = theory::keyTonic (p.keyFifths, l.minor);
+                const int endPc = lastNote != nullptr ? lastNote->notes[0].pc() : -1;
+                const int third = (tonic.pc() + (l.minor ? 3 : 4)) % 12, fifth = (tonic.pc() + 7) % 12;
+                const bool tonicInRange = [&] { for (int m = l.lowMidi; m <= l.highMidi; ++m) if (m % 12 == tonic.pc()) return true; return false; }();
+                CHECK (endPc == tonic.pc() || (! tonicInRange && (endPc == third || endPc == fifth)), "%s: ends on %d, key %s", where.toRawUTF8(), endPc, tonic.name().toRawUTF8());
+                if (l.chromatic <= 0.0 && l.scale == "major" && ! l.minor)
+                {
+                    const auto scale = theory::scaleNotes (theory::keyTonic (p.keyFifths, false), theory::scaleType ("major"), false);
+                    for (auto& e : p.events)
+                        for (auto& n : e.notes)
+                        {
+                            bool in = false;
+                            for (auto& s : scale) in = in || (s.letter == n.letter && s.acc == n.acc);
+                            CHECK (in, "%s: %s not in the key", where.toRawUTF8(), n.name (true).toRawUTF8());
+                        }
+                }
+            }
+        }
+    // two runs of the same level are different music
+    {
+        juce::Random a (1), b (2);
+        const auto p1 = reading::generate (lib.levels[6], a), p2 = reading::generate (lib.levels[6], b);
+        bool same = p1.events.size() == p2.events.size();
+        for (size_t i = 0; same && i < p1.events.size(); ++i) same = p1.events[i].midis() == p2.events[i].midis() && p1.events[i].length == p2.events[i].length;
+        CHECK (! same, "sight-reading is new every time");
+    }
+    std::printf ("  %d pieces generated\n", pieces);
+}
+
+static NoteEvent playedNote (int midi, double t, bool picked = true)
+{
+    NoteEvent e;
+    e.midi = midi;
+    e.attackTime = t;
+    e.time = t + 0.06;
+    e.picked = picked;
+    e.level = 0.1f;
+    return e;
+}
+
+static void testReadingJudge()
+{
+    const auto lib = reading::loadLibrary();
+    const auto* song = lib.piece ("mary-lamb");
+    CHECK (song != nullptr, "song found");
+    if (song == nullptr) return;
+    reading::Judge::Settings s;
+    s.bpm = 60.0;
+
+    // played perfectly in time
+    {
+        reading::Judge j;
+        j.start (*song, s, 10.0);
+        for (auto& e : song->events)
+            if (! e.rest()) j.notePlayed (playedNote (e.notes[0].midi(), j.timeOfBeat (e.beat) + 0.01));
+        j.update (10.0 + song->totalBeats() + 2.0);
+        CHECK (j.finished() && j.accuracy() == 1.0 && j.timing() > 0.99 && j.stars() == 3 && j.passed(), "perfect play: %.2f %.2f %d stars", j.accuracy(), j.timing(), j.stars());
+        CHECK (j.bestStreak == j.total && j.misses == 0 && j.wrongNotes == 0, "streak %d of %d", j.bestStreak, j.total);
+    }
+    // a little late every time: good, not perfect, still passing
+    {
+        reading::Judge j;
+        j.start (*song, s, 10.0);
+        for (auto& e : song->events)
+            if (! e.rest()) j.notePlayed (playedNote (e.notes[0].midi(), j.timeOfBeat (e.beat) + 0.1));
+        j.update (100.0);
+        CHECK (j.accuracy() == 1.0 && j.timing() < 0.9 && j.timing() > 0.6 && j.passed(), "late play: timing %.2f", j.timing());
+    }
+    // the setup's delay is taken off: 120 ms late with 120 ms latency is perfect
+    {
+        reading::Judge j;
+        auto s2 = s;
+        s2.latency = 0.12;
+        j.start (*song, s2, 10.0);
+        for (auto& e : song->events)
+            if (! e.rest()) j.notePlayed (playedNote (e.notes[0].midi(), j.timeOfBeat (e.beat) + 0.12));
+        j.update (100.0);
+        CHECK (j.timing() > 0.99, "latency compensated: timing %.2f", j.timing());
+    }
+    // nothing played: all missed, no stars
+    {
+        reading::Judge j;
+        j.start (*song, s, 10.0);
+        j.update (100.0);
+        CHECK (j.finished() && j.misses == j.total && j.stars() == 0 && ! j.passed(), "nothing played: %d misses", j.misses);
+    }
+    // wrong notes: counted, feedback says what the note is, the right note in the window still counts
+    {
+        reading::Judge j;
+        j.start (*song, s, 10.0);
+        const auto& first = song->events[0];
+        j.notePlayed (playedNote (first.notes[0].midi() + 1, j.timeOfBeat (0) - 0.02));
+        CHECK (j.wrongNotes == 1 && j.feedback.contains ("the note is"), "wrong note: %s", j.feedback.toRawUTF8());
+        j.notePlayed (playedNote (first.notes[0].midi(), j.timeOfBeat (0) + 0.05));
+        CHECK (j.hits == 1 && j.streak == 1, "corrected inside the window counts");
+        // a note far from any written note is an extra
+        j.notePlayed (playedNote (70, j.timeOfBeat (0.5)));
+        CHECK (j.extras == 1 && j.streak == 0, "extra note: %d", j.extras);
+    }
+    // unpicked notes (a string ringing on, a finger lifted) are ignored when only picked notes count
+    {
+        reading::Judge j;
+        j.start (*song, s, 10.0);
+        j.notePlayed (playedNote (song->events[0].notes[0].midi() + 2, j.timeOfBeat (0), false));
+        CHECK (j.wrongNotes == 0 && j.extras == 0, "unpicked note ignored");
+        auto s3 = s;
+        s3.pickedOnly = false;
+        j.start (*song, s3, 10.0);
+        j.notePlayed (playedNote (song->events[0].notes[0].midi(), j.timeOfBeat (0), false));
+        CHECK (j.hits == 1, "unpicked note counts when the option is off");
+    }
+    // wait mode: the staff waits; a wrong note first makes it "ok", not perfect
+    {
+        reading::Judge j;
+        auto w = s;
+        w.waitMode = true;
+        j.start (*song, w, 0.0);
+        int i = 0;
+        for (auto& e : song->events)
+        {
+            if (e.rest()) continue;
+            CHECK (j.cursor() >= 0 && song->events[(size_t) j.cursor()].beat == e.beat, "wait mode waits on note %d", i);
+            if (i == 2) j.notePlayed (playedNote (e.notes[0].midi() + 2, 1000.0 + i));
+            j.notePlayed (playedNote (e.notes[0].midi(), 1000.0 + i));
+            ++i;
+        }
+        CHECK (j.finished() && j.hits == j.total && j.wrongNotes == 1, "wait mode done");
+        CHECK (std::abs (j.accuracy() - (double) (j.total - 1) / j.total) < 1e-9 && j.stars() >= 2, "wait mode accuracy %.2f", j.accuracy());
+    }
+    // swing: the eighth after the beat is played two thirds of the way through
+    {
+        const auto* solo = lib.piece ("solo-shuffle-a");
+        CHECK (solo != nullptr && solo->swing, "swing solo");
+        if (solo != nullptr)
+        {
+            reading::Judge j;
+            j.start (*solo, s, 0.0);
+            CHECK (std::abs (j.timeOfBeat (0.5) - 2.0 / 3.0) < 1e-9 && std::abs (j.timeOfBeat (1.0) - 1.0) < 1e-9, "swung offbeat");
+            for (auto& e : solo->events)
+                if (! e.rest()) j.notePlayed (playedNote (e.notes[0].midi(), j.timeOfBeat (e.beat)));
+            j.update (100.0);
+            CHECK (j.stars() == 3, "swing played right: %d stars", j.stars());
+        }
+    }
+    // sixteenths at a fast tempo: windows shrink so neighbouring notes are not confused
+    {
+        const auto* solo = lib.piece ("solo-sixteenths-em");
+        if (solo != nullptr)
+        {
+            reading::Judge j;
+            auto f = s;
+            f.bpm = 120.0;
+            j.start (*solo, f, 0.0);
+            for (auto& e : solo->events)
+                if (! e.rest()) j.notePlayed (playedNote (e.notes[0].midi(), j.timeOfBeat (e.beat) + 0.02));
+            j.update (100.0);
+            CHECK (j.accuracy() == 1.0 && j.wrongNotes == 0, "fast sixteenths: %.2f, %d wrong", j.accuracy(), j.wrongNotes);
+        }
+    }
+    // chords are judged from the strum's sound, single notes heard while strumming are not mistakes
+    {
+        const auto* song2 = lib.piece ("chords-pop");
+        CHECK (song2 != nullptr && song2->hasChords(), "chord piece");
+        if (song2 != nullptr)
+        {
+            reading::Judge j;
+            j.start (*song2, s, 0.0);
+            for (auto& e : song2->events)
+            {
+                ChordEvent c;
+                c.time = j.timeOfBeat (e.beat);
+                for (int pc : e.pcs()) c.profile[(size_t) pc] = 1.0f / (float) e.pcs().size();
+                j.notePlayed (playedNote (e.notes[0].midi(), c.time + 0.01));
+                j.chordPlayed (c);
+            }
+            j.update (100.0);
+            CHECK (j.accuracy() == 1.0 && j.extras == 0 && j.wrongNotes == 0, "chords: %.2f, %d extra, %d wrong", j.accuracy(), j.extras, j.wrongNotes);
+        }
+    }
+    // the tempo ladder
+    {
+        const auto& l = lib.levels[0];
+        CHECK (reading::suggestedBpm (l, 0.0) == l.startBpm && reading::suggestedBpm (l, l.startBpm) == l.startBpm + 6.0
+               && reading::suggestedBpm (l, l.targetBpm) == l.targetBpm, "tempo ladder");
+    }
+}
+
+
+// From sound to score: a piece played by the synth guitar, heard by the analyzer, judged in time.
+static void playThroughAnalyzer (const reading::Piece& piece, double bpm, double& accuracy, double& timing, int& wrong, int& extras)
+{
+    const double sr = 48000.0, spb = 60.0 / bpm, zero = 0.5;
+    reading::Judge j;
+    reading::Judge::Settings s;
+    s.bpm = bpm;
+    j.start (piece, s, zero);
+    const double end = j.timeOfBeat (piece.totalBeats()) + 1.0;
+    std::vector<float> audio ((size_t) (end * sr), 0.0f);
+    for (auto& e : piece.events)
+    {
+        if (e.rest()) continue;
+        const int start = (int) (j.timeOfBeat (e.beat) * sr);
+        const int len = (int) (e.length * spb * sr * 0.95);
+        int k = 0;
+        for (int m : e.midis())
+        {
+            GuitarVoice v;
+            v.prepare (sr);
+            v.start (m, 0.85f, len);
+            const int at = start + (int) (k++ * 0.012 * sr);   // a strum, low to high
+            std::vector<float> buf ((size_t) len, 0.0f);
+            v.render (buf.data(), len);
+            // stopped at the end of its length, as a player would
+            for (int i = 0; i < len && at + i < (int) audio.size(); ++i)
+                audio[(size_t) (at + i)] += 0.3f * buf[(size_t) i] * (i > len - 400 ? (float) (len - i) / 400.0f : 1.0f);
+        }
+    }
+    InputAnalyzer a;
+    a.prepare (sr);
+    a.chordsEnabled.store (piece.hasChords());
+    for (size_t i = 0; i + 128 <= audio.size(); i += 128)
+    {
+        a.push (audio.data() + i, 128);
+        NoteEvent e;
+        bool got = false;
+        while (a.analyze (e, got))
+            if (got)
+            {
+                const int before = j.wrongNotes;
+                j.notePlayed (e);
+                if (j.wrongNotes > before && std::getenv ("GC_DEBUG") != nullptr)
+                    std::printf ("    wrong: heard %d at %.3f (attack %.3f, picked %d): %s\n", e.midi, e.time, e.attackTime, (int) e.picked, j.feedback.toRawUTF8());
+            }
+        ChordEvent c;
+        while (a.popChord (c)) j.chordPlayed (c);
+        j.update ((double) (i + 128) / sr);
+    }
+    j.update (end + 5.0);
+    accuracy = j.accuracy();
+    timing = j.timing();
+    wrong = j.wrongNotes;
+    extras = j.extras;
+}
+
+static void testReadingEndToEnd()
+{
+    const auto lib = reading::loadLibrary();
+    for (auto id : { "mary-lamb", "jingle-bells", "minuet-g", "greensleeves", "solo-shuffle-a", "chords-pop" })
+    {
+        const auto* p = lib.piece (id);
+        if (p == nullptr) { CHECK (false, "piece %s", id); continue; }
+        double acc = 0, tim = 0;
+        int wrong = 0, extras = 0;
+        playThroughAnalyzer (*p, p->hasChords() ? 60.0 : 72.0, acc, tim, wrong, extras);
+        CHECK (acc >= 0.95 && tim >= 0.75, "%s from audio: %.0f%% notes, timing %.0f%%, %d wrong, %d extra", id, acc * 100, tim * 100, wrong, extras);
+        std::printf ("  %s: %.0f%% notes, timing %.0f%%, %d wrong, %d extra\n", id, acc * 100, tim * 100, wrong, extras);
+    }
+    // generated music too, a few levels, from audio
+    for (int li : { 0, 6, 9, 15, 18, 20, 21, 22, 27 })
+    {
+        juce::Random r (li * 31 + 5);
+        const auto p = reading::generate (lib.levels[(size_t) li], r);
+        double acc = 0, tim = 0;
+        int wrong = 0, extras = 0;
+        playThroughAnalyzer (p, lib.levels[(size_t) li].startBpm + 10.0, acc, tim, wrong, extras);
+        CHECK (acc >= 0.9 && tim >= 0.7, "%s from audio: %.0f%% notes, timing %.0f%%, %d wrong, %d extra", lib.levels[(size_t) li].id.toRawUTF8(), acc * 100, tim * 100, wrong, extras);
+        std::printf ("  %s: %.0f%% notes, timing %.0f%%, %d wrong, %d extra\n", lib.levels[(size_t) li].id.toRawUTF8(), acc * 100, tim * 100, wrong, extras);
+    }
+}
+
 static void testProgressSafety()
 {
     auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("guitarcoach-safety");
@@ -1026,6 +1542,12 @@ int main()
     std::printf ("pitch\n");     testPitch();
     std::printf ("progress\n");  testProgress();
     std::printf ("safety\n");    testProgressSafety();
+    std::printf ("chroma\n");    testChroma();
+    std::printf ("picked\n");    testPickedNotes();
+    std::printf ("reading\n");   testReadingLibrary();
+    std::printf ("generator\n"); testReadingGenerator();
+    std::printf ("judge\n");     testReadingJudge();
+    std::printf ("from audio\n"); testReadingEndToEnd();
     std::printf ("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

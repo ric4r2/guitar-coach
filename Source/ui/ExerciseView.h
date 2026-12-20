@@ -11,6 +11,7 @@ struct LiveInput
     virtual void notePlayed (const NoteEvent&) {}
     virtual void pitchChanged (const PitchFrame&) {}
     virtual void onsetDetected (double /*inputSeconds*/) {}
+    virtual void chordPlayed (const ChordEvent&) {}   // a strum, with the pitch classes heard (when chord detection is on)
 };
 
 // Runs one exercise: ten questions, scored, then a summary. The first answer to each question counts;

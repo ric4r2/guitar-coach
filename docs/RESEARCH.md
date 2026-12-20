@@ -92,6 +92,52 @@ name any fret instantly, hear and play intervals, play major and minor pentatoni
 scales in five shapes, build triads and seventh chords, know diatonic chords and numbers in every key,
 count and play rhythmic words, play a 12-bar blues in several feels and solo over it with licks.
 
+## 4. Learning to read the guitar staff (the Reading tab)
+
+What the sources agree on, and how the Reading path uses it:
+
+- **Notation only, no tab.** Leavitt's Berklee reading books (*A Modern Method for Guitar*, *Reading Studies
+  for Guitar*) use standard notation and chord symbols only. The Reading tab shows no tab; note names and frets
+  are optional hints, off by default.
+- **Open position first, one string at a time, then positions up the neck.** Leavitt works through positions 1 to 7
+  in all keys, then 8 to 12. Levels 1 to 6 add one string at a time in open position; levels 15 to 17 and 30 move to
+  2nd, 5th, 7th and 12th position. Leavitt prefers stretching out of position over shifting, and that is the tip at
+  level 15.
+- **Rhythm early.** Rhythm-first is common advice. Stage 2 (eighths, rests and dotted notes, 3/4) comes straight
+  after the open-position notes; sixteenths, syncopation and triplets come with the positions.
+- **New material, or it is memory, not reading.** Students must read music they do not already know; repeating an
+  exercise until it is memorised stops training sight-reading. "New sight-reading" makes new music every time
+  Start is pressed; the songs are there for motivation.
+- **Keep going, with a metronome.** "Keep going" is the most-stressed sight-reading habit, and a metronome is
+  advised always. Play-along mode keeps time (count-in, click); a missed note is gone and the next one counts.
+  Wait mode (one note at a time) is for learning a level's notes first.
+- **Reading ahead (eye-hand span).** Skilled readers look ahead of what they play, and adjust how far to the
+  difficulty. The play line sits near the left edge of the staff, so most of it is music still to come.
+- **Chords: from two notes to four, read as shapes.** Single notes, then dyads, power chords, triads, open
+  chords, then fuller voicings; recognise a chord as one picture rather than note by note. Stage 5 goes double stops →
+  power chords → open chords → triads on string sets → shell voicings → drop-2 seventh chords.
+- **Slow to fast.** Each level has a start and a goal tempo; a pass (9 notes in 10, in time) raises the next
+  suggested tempo by 6 BPM, a poor run lowers it by 10. A level counts as passed at any tempo, and as mastered at
+  its goal tempo. The day's plan on Home includes the first level not yet passed.
+
+Hearing what is played: notes count only when they start with a pick attack and are not much quieter than the
+playing around them (so a string left ringing, or one ringing along, is not a wrong note); a timing check measures
+the delay of the setup and how loud real notes are. Chords are checked from the spectrum of the strum (which pitch
+classes sound, with overtones of lower notes discounted).
+
+Sources: Sight-Reading for Guitar, open textbook (Maricopa / Rebus):
+https://open.maricopa.edu/sightreadingforguitar/ ; Playing in Positions:
+https://press.rebus.community/sightreadingforguitar/chapter/playing-in-positions/ ; Intervals, Chords & Strums:
+https://open.maricopa.edu/sightreadingforguitar/chapter/intervals-chords/ ; William Leavitt:
+https://en.wikipedia.com/wiki/William_Leavitt_(musician) ; Leavitt positions discussion:
+https://www.jazzguitar.be/forum/guitar-technique/69377-modern-method-guitar-help-me-understanding-position-playing.html ;
+10 sight-reading tips (Guitar World): https://www.guitarworld.com/lessons/10-sight-reading-tips ; Classical Guitar Shed:
+https://classicalguitarshed.com/sight-reading-guitar/ ; Review on eye-hand span in sight-reading (Perra et al.):
+https://www.ncbi.nlm.nih.gov/pmc/articles/PMC8612695/ ; Eye-hand span is not an indicator of but a strategy for
+proficient sight-reading (Sci. Rep. 2019): https://www.nature.com/articles/s41598-019-54364-y ; Reading notation on
+guitar, chords: https://www.fundamental-changes.com/reading-notation-on-guitar-part-6/ ; Learning chords in order:
+https://www.guitarchalk.com/learn-guitar-chords-in-order/
+
 ## Sources
 - Berklee core curriculum: https://college.berklee.edu/node/1031152
 - Berklee Online theory courses: https://online.berklee.edu/music-theory-harmony-and-ear-training ,

@@ -3,6 +3,7 @@
 #include "PracticePage.h"
 #include "ImprovPage.h"
 #include "StatsPage.h"
+#include "ReadingPage.h"
 #include "core/Planner.h"
 
 // One item of today's session: minutes, what to do, done or Start.
@@ -35,6 +36,7 @@ private:
     const std::vector<Lesson>& lessons;
     const std::vector<Lesson>& bluesLessons;
     std::vector<Lick> licks;
+    reading::Library readingLibrary;
     juce::TextButton continueButton, practiceButton { "Open Practice" };
     juce::ComboBox length;
     std::vector<PlanItem> plan;
@@ -72,7 +74,7 @@ class MainComponent : public juce::Component, private juce::Timer
 {
     friend struct PathTester;   // Tests/Paths.cpp drives every screen
 public:
-    enum Page { home, theory, improv, practice, stats, audio, numPages };
+    enum Page { home, theory, improv, practice, reading, stats, audio, numPages };
 
     MainComponent (AudioEngine&, Progress&);
     ~MainComponent() override;
@@ -81,6 +83,7 @@ public:
     TheoryPage& getTheoryPage() { return theoryPage; }
     PracticePage& getPracticePage() { return practicePage; }
     ImprovPage& getImprovPage() { return improvPage; }
+    ReadingPage& getReadingPage() { return readingPage; }
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -95,6 +98,7 @@ private:
     TheoryPage theoryPage;
     ImprovPage improvPage;
     PracticePage practicePage;
+    ReadingPage readingPage;
     StatsPage statsPage;
     AudioPage audioPage;
     juce::OwnedArray<juce::TextButton> tabs;

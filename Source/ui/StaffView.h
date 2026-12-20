@@ -38,7 +38,7 @@ public:
     void mouseExit (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
 
-private:
+protected:
     struct Column
     {
         std::vector<theory::Note> notes;
@@ -55,6 +55,7 @@ private:
     int accidental = 0, keyFifths = 0;
     int hoverStep = -1000;
 
+    // drawing helpers, shared with the scrolling staff in Reading
     float spacing() const;
     float bottomLineY() const;
     float yForStep (int writtenStep) const;
